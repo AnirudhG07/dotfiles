@@ -33,6 +33,7 @@
     "f2": "tab.rename",
     "shift-f2": "space.rename",
     "cmd-/": "popup-term.shell",
+    "cmd-.": "popup-term.next",
     "cmd-shift-/": "app.help",
     "cmd-b": "layout.toggle:sidebar",
     "cmd-=": "app.zoom_in",

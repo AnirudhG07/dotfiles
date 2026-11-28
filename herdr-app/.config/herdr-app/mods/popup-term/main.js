@@ -2,6 +2,12 @@
 // It closes itself when the program exits (the overlay ends with its terminal) or with the title bar's ✕.
 //
 // Keys (keys.json) send "<mod>.<name>": "cmd-/": "popup-term.shell", "cmd-g": "popup-term.lazygit", "cmd-y": "popup-term.yazi".
+//
+// ⌘/ is a drop-down terminal (like Ghostty's quick terminal): hiding it only closes the window, the shell keeps
+// running, and ⌘/ brings the same one back. It has tabs: "Local" (this computer, where it always opens) and,
+// when the focused terminal is on another Herdr machine or running ssh, one for that host, also kept alive.
+// ⌘. or a click on a tab switches. The shells are named core terminals (popup-local, popup-ssh-*, popup-shell
+// on a machine), so they outlive a mod reload too; typing `exit` ends one and the next ⌘/ starts it fresh.
 // Clicking a machine's "needs login" in the sidebar (the spaces-plus mod) opens `hc machine login` for it here;
 // `herdr-app do popup-term.login` does the same for the first machine that needs one.
 //
@@ -14,7 +20,6 @@ import { exec, focused, home, nextCommand, openOverlay, closeOverlay, props, run
 
 // name -> { argv: program + args (omit: the default shell), title, w, h: share of the window }
 const POPUPS = {
-  shell: { title: "Terminal", w: 0.75, h: 0.75 },
   lazygit: { argv: ["lazygit"], title: "lazygit", w: 0.9, h: 0.9 },
   yazi: { argv: ["yazi"], title: "yazi", w: 0.9, h: 0.9 },
 };
@@ -33,6 +38,21 @@ export default class PopupTerm extends View {
           const machine = shared("popup-term.login");
           setShared("popup-term.login", null);
           await this.login(machine, cx);
+          continue;
+        }
+        if (name === "shell") {
+          await this.quick(cx);
+          continue;
+        }
+        if (name === "tab") {
+          // A click on the quick terminal's tab bar: shared "popup-term.tab" = the tab's index.
+          const n = shared("popup-term.tab");
+          setShared("popup-term.tab", null);
+          if (this.q && this.quickShown() && n !== this.q.active && this.q.tabs[n]) await this.showQuick(this.q.tabs, n, cx);
+          continue;
+        }
+        if (name === "next") {
+          await this.quickNext(cx);
           continue;
         }
         const spec = POPUPS[name];
@@ -139,10 +159,113 @@ export default class PopupTerm extends View {
     (this.up ??= {})[name] = { id, address };
   }
 
+
+  // ---- ⌘/ quick terminal ----------------------------------------------------------------------------
+
+  // Is the quick terminal's window on screen? Its bar copy keeps shared "popup-term.quick" = its overlay id
+  // while it lives (it closes itself when its terminal ends, or on a layout switch).
+  quickShown() {
+    const id = shared("popup-term.quick");
+    return id && this.q?.id === id ? id : null;
+  }
+
+  hideQuick() {
+    const id = this.quickShown() ?? this.q?.id;
+    if (id) closeOverlay(id);
+    setShared("popup-term.quick", null);
+    if (this.q) this.q.id = null;
+  }
+
+  // A live terminal with this name (and, for another machine, on it).
+  findNamed(name, machine) {
+    return terminals().find(
+      (t) => t.name === name && t.state === "live" && (machine ? String(t.address).startsWith(machine + "/") : !String(t.address).includes("/")),
+    )?.address;
+  }
+
+  async startNamed(name, args) {
+    const r = await exec("hc", ["run", "--bg", "--json", "--no-parent", "--rm", "--name", name, ...args]);
+    try {
+      const a = JSON.parse(r.stdout).address;
+      if (r.code === 0 && a) return a;
+    } catch {}
+    notify({ title: "Quick terminal", body: (r.stderr || r.stdout || "could not start").trim().slice(0, 200), level: "error" });
+    return null;
+  }
+
+  // The tabs for where focus is now: Local first, then the host the focused terminal is on (if any).
+  async quickTabs() {
+    const { machine, cwd, ssh } = await this.target();
+    const tabs = [{ key: "local", title: "Local", name: "popup-local", args: ["--cwd", machine || ssh ? home() : cwd || home()] }];
+    if (machine) {
+      tabs.push({ key: "m:" + machine, title: machine, name: "popup-shell", machine, args: ["--on", machine, ...(cwd ? ["--cwd", cwd] : [])] });
+    } else if (ssh) {
+      const id = "popup-ssh-" + hash(ssh.join(" "));
+      tabs.push({ key: id, title: "ssh " + sshHost(ssh), name: id, args: ["--", "ssh", ...ssh] });
+    }
+    return tabs;
+  }
+
+  async addressOf(tab) {
+    return this.findNamed(tab.name, tab.machine) ?? (await this.startNamed(tab.name, tab.args));
+  }
+
+  // ⌘/: hide if shown, else show on Local (with the current host's tab beside it).
+  async quick(cx) {
+    if (this.quickShown()) return this.hideQuick();
+    const tabs = await this.quickTabs();
+    await this.showQuick(tabs, 0, cx);
+  }
+
+  // ⌘.: next tab when shown; when hidden, open straight on the host's tab.
+  async quickNext(cx) {
+    if (this.quickShown()) {
+      const { tabs, active } = this.q;
+      if (tabs.length > 1) await this.showQuick(tabs, (active + 1) % tabs.length, cx);
+      return;
+    }
+    const tabs = await this.quickTabs();
+    await this.showQuick(tabs, tabs.length - 1, cx);
+  }
+
+  async showQuick(tabs, active, cx) {
+    const address = await this.addressOf(tabs[active]);
+    if (!address) return;
+    const prev = this.q?.id;
+    const id = openOverlay({
+      kind: "dialog",
+      modal: true,
+      width: 0.75,
+      height: 0.75,
+      layout: {
+        type: "column",
+        children: [
+          {
+            type: "block",
+            size: { px: 30 },
+            content: { mod: "popup-term", props: { bar: true, quick: true, tabs: tabs.map((t) => t.title), active, terminal: address } },
+          },
+          { type: "block", content: { terminal: address } },
+        ],
+      },
+    });
+    this.q = { id, tabs, active };
+    setShared("popup-term.quick", id);
+    if (prev && prev !== id) closeOverlay(prev);
+    cx.notify();
+  }
+
+  // The quick terminal's bar: forget the window when it goes (its terminal ended, a layout switch, ...).
+  async close() {
+    const p = props() ?? {};
+    if (p.bar && p.quick && shared("popup-term.quick") === p.overlay) setShared("popup-term.quick", null);
+  }
+
   render() {
     const p = props() ?? {};
     if (!p.bar) return div();
     const t = theme();
+    if (p.quick) return this.renderQuickBar(p, t);
     return h_flex()
       .size_full()
       .px(12)
@@ -170,4 +293,62 @@ export default class PopupTerm extends View {
           .child("✕"),
       );
   }
+
+  renderQuickBar(p, t) {
+    const tab = (title, i) => {
+      const on = i === p.active;
+      let d = div()
+        .id("tab" + i)
+        .px(10)
+        .py(3)
+        .rounded(5)
+        .cursor_pointer()
+        .text_color(on ? t.foreground : t.muted);
+      if (on) d = d.bg(t.hover).font_semibold();
+      return d
+        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          if (on) return;
+          setShared("popup-term.tab", i);
+          run("popup-term.tab");
+        })
+        .child(title);
+    };
+    const row = h_flex().flex_1().gap(4).items_center();
+    (p.tabs ?? []).forEach((title, i) => row.child(tab(title, i)));
+    return h_flex()
+      .size_full()
+      .px(8)
+      .items_center()
+      .bg(t.surface)
+      .border_b(1)
+      .border_color(t.border)
+      .text_size(12)
+      .child(row)
+      .child(div().text_color(t.muted).child((p.tabs?.length ?? 0) > 1 ? "⌘. switch · ⌘/ hide" : "⌘/ hide"));
+  }
+}
+
+// Short stable id for an ssh command line (terminal names allow a-z 0-9 - _).
+function hash(str) {
+  let h = 5381;
+  for (let i = 0; i < str.length; i++) h = ((h * 33) ^ str.charCodeAt(i)) >>> 0;
+  return h.toString(36).slice(0, 8);
+}
+
+// The host in an ssh argv: the first word that isn't an option or an option's value.
+function sshHost(argv) {
+  const withValue = new Set("BbcDEeFIiJLlmOoPpQRSWw".split(""));
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--") return argv[i + 1] ?? "";
+    if (a.startsWith("-")) {
+      if (a.length === 2 && withValue.has(a[1])) i++;
+      continue;
+    }
+    return a;
+  }
+  return "";
 }

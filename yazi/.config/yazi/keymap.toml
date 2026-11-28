@@ -59,7 +59,7 @@ desc = "Jump bookmark by key"
 # Direct fuzzy search access
 [[mgr.prepend_keymap]]
 on = "U"
-run = "plugin whoosh fuzzy"
+run = "plugin whoosh jump_by_fzf"
 desc = "Direct fuzzy search for bookmarks"
 
 # Basic bookmark operations

@@ -527,6 +527,9 @@ module_core() {
   install_tool fd       brew=fd       apt=fd-find  dnf=fd-find  pacman=fd       zypper=fd       eget=sharkdp/fd   cargo=fd-find
   install_tool eza      brew=eza      pacman=eza                                                eget=eza-community/eza   cargo=eza
   install_tool tldr     brew=tealdeer pacman=tealdeer                                           'eget=tldr-pages/tlrc|--file|tldr'  cargo=tealdeer
+  # yazi previewers: ouch (archives), rich (json/csv/ipynb/rst). musl ouch runs on any glibc.
+  install_tool ouch     brew=ouch     pacman=ouch                                               'eget=ouch-org/ouch|--asset|musl|--asset|.tar.gz|--asset|^sigstore'  cargo=ouch
+  install_tool rich     brew=rich-cli                                                           uv=rich-cli
 
   # binary-name fixups for distro packages
   link_alias fdfind fd
