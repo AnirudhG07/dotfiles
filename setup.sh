@@ -919,6 +919,15 @@ install_herdr_core() {
 
 # The desktop app is installed only when asked for and answered yes: --all and
 # non-interactive runs never install it, and Enter means no.
+has_desktop() {
+  # macOS always has a desktop; Linux needs a running graphical session or a display manager
+  [ "$OS" = mac ] && return 0
+  [ -n "${WAYLAND_DISPLAY:-}" ] || [ -n "${DISPLAY:-}" ] && return 0
+  loginctl show-user "$USER" -p Display --value 2>/dev/null | grep -q . && return 0
+  systemctl list-units 'gdm*' 'sddm*' 'lightdm*' --no-legend 2>/dev/null | grep -q running && return 0
+  return 1
+}
+
 want_herdr_app() {
   [ "$ASSUME_ALL" = 1 ] && return 1
   [ -t 0 ] || return 1
@@ -948,7 +957,7 @@ deploy_herdr_app_config() {
   # Linux: replace the macOS keys.json (stowed) with the Linux variant
   if [ "$OS" = linux ] && [ "$DRY_RUN" != 1 ]; then
     rm -f "$h/keys.json"
-    cp "$DOTFILES/herdr-app/keys-linux.json" "$h/keys.json"
+    cp "$DOTFILES_DIR/herdr-app/keys-linux.json" "$h/keys.json"
     ok "herdr keys: Linux (Ctrl-based)"
   fi
 
@@ -993,9 +1002,13 @@ if changed:
 }
 
 module_herdr_app() {
-  step "Herdr  — herdr-core (hc) + my layout, mods and keys (desktop app only if you say yes)"
+  step "Herdr  — herdr-core (hc) + desktop app, layout, mods and keys"
   case ":$PATH:" in *":$LOCAL_BIN:"*) ;; *) PATH="$LOCAL_BIN:$PATH"; export PATH ;; esac
   install_herdr_core
+  if ! has_desktop; then
+    info "No desktop session — herdr-core only (add the app later on a desktop machine)"
+    return 0
+  fi
   if herdr_app_installed; then ok "Herdr desktop app already installed"
   elif want_herdr_app; then install_herdr_app_desktop
   else info "Skipping the desktop app (herdr-core is in). Add it later: bash setup.sh --only herdr-app"; fi
